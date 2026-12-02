@@ -11,7 +11,9 @@ Refresh the DEV build of the "Jiminy" Disney+ EMEA dashboard (Social/YouTube/PMa
 Step 0: Download the two refresh scripts (public repo, no auth needed):
 `curl -sL -o refresh_from_smartly_sheet.py https://raw.githubusercontent.com/seanhoadley/jiminy-cloud-refresh/main/refresh_from_smartly_sheet.py`
 `curl -sL -o refresh_looker_topline.py https://raw.githubusercontent.com/seanhoadley/jiminy-cloud-refresh/main/refresh_looker_topline.py`
-These are proven, already-tested scripts - do not modify them. Both need only openpyxl (pip install openpyxl if missing). Each script's own module docstring explains its merge/truncation-guard logic in full.
+These are proven, already-tested scripts - do not modify them. Both need only openpyxl (pip install openpyxl if missing - on Windows that's usually `python -m pip install openpyxl`, on Mac/Linux `pip3 install openpyxl`). Each script's own module docstring explains its merge/truncation-guard logic in full.
+
+Note on the `python3` commands below: use whichever of `python3` / `python` / `py` actually works on this machine (Windows typically only has `python`, not `python3` - if a command fails with "not recognized" or "not found", just retry it with `python` instead).
 
 IDs/URLs (use these literally):
 - Google Drive file 1 ("Smartly Reports"): fileId `1E4ffXxnLHMnp6186X2xXfNR2WgNXySnd0K1fdCITq5o`
