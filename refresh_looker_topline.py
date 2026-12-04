@@ -8,9 +8,9 @@ WHAT IT DOES
     Takes an .xlsx export of that Sheet (one tab, same schema as the original
     one-time Looker export: Channel Group, Vendor Name, Content Title (Creative),
     Content Title (Placement), Country, Week, Channel Name, Spend, Total
-    Conversions) and refreshes two things:
+    Conversions) and refreshes three things:
       - TOPLINE_RAW / CHANNELS: all-channel spend/conversion totals (Search,
-        YouTube, PMax, Display, Native, Video, Spotify, Affiliate, Social).
+        YouTube, PMax, Display, Native, Video, CTV, Spotify, Affiliate, Social).
       - Display's and Native's title-level RAW_C rows (both ~100% title-covered
         within this same export - Display_Oath via "Content Title (Placement)",
         amazon_dsp via "Content Title (Creative)", confirmed per-vendor quirk
@@ -18,8 +18,28 @@ WHAT IT DOES
         split out from "Display" (ProgDisplay) into its own platform/channel at
         Sean's request (2026-12) - same vendor (Yahoo Display), same title column,
         different Channel Name.
+      - The "CTV" platform's Amazon DSP rows (amazon_dsp's "ProgCTV" Channel Name,
+        new 2026-12 - title-level via "Content Title (Creative)", same column
+        amazon_dsp already uses for ProgDisplay). This is a SECOND, DIFFERENT
+        vendor feeding the same "CTV" platform that refresh_ctv_sheet.py already
+        populates from "CTV Jiminy.csv" (Amazon Fire TV / Samsung / LG / Roku) -
+        see "WHY THE CTV MERGE IS VENDOR-SCOPED" below for why that matters.
+        amazon_dsp's other Channel Name ("ProgVideo", the pre-existing "Video"
+        channel) is untouched by this addition - still topline-only, as before.
     Social/YouTube/PMax's own title-level data is untouched here - that's
     refresh_from_smartly_sheet.py's job, from a different source.
+
+WHY THE CTV MERGE IS VENDOR-SCOPED
+    Unlike Display/Native (both sourced ENTIRELY from this one file), "CTV" is
+    now fed by two independent scripts: this one (Amazon DSP only) and
+    refresh_ctv_sheet.py (Fire TV/Samsung/LG/Roku, from a different Sheet). A
+    platform-only merge (replace "existing CTV rows for week W" with "incoming
+    CTV rows for week W") would silently delete the OTHER script's vendor data
+    for any week both scripts cover. So both scripts' CTV merge/untouched logic
+    is scoped by (platform AND vendor), not platform alone - this script only
+    ever touches CTV rows where vendor == "Amazon DSP"; refresh_ctv_sheet.py was
+    updated the same day (2026-12-04) to exclude vendor == "Amazon DSP" from what
+    it touches, for the same reason, in the other direction.
 
 HOW TO GET THE .xlsx INPUT
     Same as refresh_from_smartly_sheet.py: a Claude session with the Drive
@@ -98,7 +118,12 @@ ISO_TO_JIMINY_MARKET = {"AE": "UAE", "SA": "KSA"}
 def channel_for(vendor, channel_name):
     vendor = (vendor or "").strip()
     if vendor == "amazon_dsp":
-        return "Display" if (channel_name or "").strip() == "ProgDisplay" else "Video"
+        cn = (channel_name or "").strip()
+        if cn == "ProgDisplay":
+            return "Display"
+        if cn == "ProgCTV":
+            return "CTV"
+        return "Video"
     if vendor == "Display_Oath":
         # ProgNativeDisplay is its own channel ("Native"), confirmed per Sean's
         # request (2026-12) - ProgDisplay stays "Display". Both are still the same
@@ -120,6 +145,17 @@ DISPLAY_ALIASES = {
     "OnlyMurdersITB": ["Only Murders In The Building"],
     "Zootopia2": ["Zootopia"],
     "TheKardashians": ["The Kardashians"],
+}
+
+# amazon_dsp/ProgCTV's 32 distinct raw titles confirmed directly against the
+# dashboard's existing TITLES list (2026-12-04): 30 already match exactly
+# (including "Moana 2026" and "Remarried Empress", which are themselves already
+# CTV_ALIASES/DISPLAY_ALIASES targets elsewhere - exact-match pass-through, not
+# re-aliased here). Only one needed an alias; "MoanaCatchUp" (the other
+# non-match, $0 spend) passes through as its own new title rather than being
+# guessed at.
+CTV_ALIASES = {
+    "DaredevilBornAgain": ["Daredevil"],
 }
 
 
@@ -263,7 +299,8 @@ def load_looker(path, known_markets, raw_variants):
 
     topline_agg = defaultdict(lambda: [0.0, 0.0])
     display_rows = []
-    dropped_blank, unknown_markets_display = 0, set()
+    ctv_rows = []
+    dropped_blank, unknown_markets_titlelevel = 0, set()
 
     for r in rows:
         if len(r) < 9:
@@ -285,35 +322,48 @@ def load_looker(path, known_markets, raw_variants):
         topline_agg[(channel, str(vendor).strip(), market, week_label)][0] += spend
         topline_agg[(channel, str(vendor).strip(), market, week_label)][1] += conv
 
-        # Display also gets title-level treatment - per-vendor title column quirk.
+        # Display/Native and CTV (Amazon DSP only) also get title-level treatment -
+        # per-vendor title column quirk.
+        is_ctv_amazon = str(vendor).strip() == "amazon_dsp" and (chname or "").strip() == "ProgCTV"
         if str(vendor).strip() == "Display_Oath":
             raw_title = (str(cp).strip() if cp is not None else "")
         elif str(vendor).strip() == "amazon_dsp" and (chname or "").strip() == "ProgDisplay":
+            raw_title = (str(cc).strip() if cc is not None else "")
+        elif is_ctv_amazon:
             raw_title = (str(cc).strip() if cc is not None else "")
         else:
             raw_title = None
 
         if raw_title:
             if market not in known_markets:
-                unknown_markets_display.add(market)
+                unknown_markets_titlelevel.add(market)
                 continue
-            canonical = canonicalize(raw_title, build_reverse_alias_map(DISPLAY_ALIASES),
-                                      "Looker export (Display)", raw_variants)
-            vendor_label = "Yahoo Display" if str(vendor).strip() == "Display_Oath" else "Amazon DSP"
-            # platform is "Display" or "Native" (channel_for already split Display_Oath
-            # by its ProgDisplay/ProgNativeDisplay Channel Name) - amazon_dsp/ProgDisplay
-            # rows are always "Display".
-            display_rows.append([week_label, channel, canonical, market, spend, conv, "Unknown", vendor_label])
+            if is_ctv_amazon:
+                canonical = canonicalize(raw_title, build_reverse_alias_map(CTV_ALIASES),
+                                          "Looker export (CTV)", raw_variants)
+                # exec type "Video" matches the convention already used for every
+                # other CTV row (refresh_ctv_sheet.py's EXECTYPE) - CTV inventory
+                # is inherently video, not this file's usual Display "Unknown".
+                ctv_rows.append([week_label, "CTV", canonical, market, spend, conv, "Video", "Amazon DSP"])
+            else:
+                canonical = canonicalize(raw_title, build_reverse_alias_map(DISPLAY_ALIASES),
+                                          "Looker export (Display)", raw_variants)
+                vendor_label = "Yahoo Display" if str(vendor).strip() == "Display_Oath" else "Amazon DSP"
+                # platform is "Display" or "Native" (channel_for already split Display_Oath
+                # by its ProgDisplay/ProgNativeDisplay Channel Name) - amazon_dsp/ProgDisplay
+                # rows are always "Display".
+                display_rows.append([week_label, channel, canonical, market, spend, conv, "Unknown", vendor_label])
 
-    if unknown_markets_display:
-        die("Display (Looker): unrecognised market(s) %s - add to the dashboard's MARKETS "
-            "before ingesting" % ", ".join(sorted(unknown_markets_display)))
+    if unknown_markets_titlelevel:
+        die("Looker title-level rows: unrecognised market(s) %s - add to the dashboard's "
+            "MARKETS before ingesting" % ", ".join(sorted(unknown_markets_titlelevel)))
 
     topline_rows = [[ch, ve, mk, wk, round(s, 2), round(c, 2)]
                     for (ch, ve, mk, wk), (s, c) in topline_agg.items()]
-    print("  Looker    : %6d topline rows, %6d Display title-level rows (%d dropped: "
-          "grand-total / unparseable)" % (len(topline_rows), len(display_rows), dropped_blank))
-    return topline_rows, display_rows
+    print("  Looker    : %6d topline rows, %6d Display title-level rows, %6d CTV (Amazon DSP) "
+          "title-level rows (%d dropped: grand-total / unparseable)"
+          % (len(topline_rows), len(display_rows), len(ctv_rows), dropped_blank))
+    return topline_rows, display_rows, ctv_rows
 
 
 # ----------------------------------------------------------------------------- merge
@@ -574,13 +624,18 @@ def main():
     known_markets = set(dash_markets)
 
     print("Loading the sheet...")
-    topline_incoming, display_incoming = load_looker(args.xlsx, known_markets, raw_variants)
+    topline_incoming, display_incoming, ctv_incoming = load_looker(args.xlsx, known_markets, raw_variants)
 
     # Display and Native are both title-level platforms sourced from this same file
     # (Native = Display_Oath's ProgNativeDisplay rows, split out 2026-12 at Sean's
     # request - previously lumped into Display). Each gets its own merge/guard
     # decision since Native has no prior history to compare against on its first run.
-    untouched = [r for r in existing_rows if r[1] not in ("Display", "Native")]
+    # CTV (Amazon DSP) is scoped by VENDOR as well as platform - see "WHY THE CTV
+    # MERGE IS VENDOR-SCOPED" in the module docstring: refresh_ctv_sheet.py also
+    # writes "CTV" platform rows (different vendors), and must never be clobbered.
+    untouched = [r for r in existing_rows
+                 if r[1] not in ("Display", "Native")
+                 and not (r[1] == "CTV" and r[7] == "Amazon DSP")]
     merged_by_platform, reports = {}, []
     for platform in ("Display", "Native"):
         existing_p = [r for r in existing_rows if r[1] == platform]
@@ -589,6 +644,12 @@ def main():
                                         week_idx=0, spend_idx=4)
         merged_by_platform[platform] = merged_p
         reports.append(report)
+
+    existing_ctv = [r for r in existing_rows if r[1] == "CTV" and r[7] == "Amazon DSP"]
+    merged_ctv, ctv_report = merge_group(existing_ctv, ctv_incoming, "CTV - Amazon DSP (title-level)",
+                                         week_idx=0, spend_idx=4)
+    reports.append(ctv_report)
+
     merged_topline, topline_report = merge_group(
         existing_topline or [], topline_incoming, "Topline (all-channel)", week_idx=3, spend_idx=4)
 
@@ -599,17 +660,19 @@ def main():
     print_group_report(topline_report)
 
     merged_display_native = merged_by_platform["Display"] + merged_by_platform["Native"]
-    all_raw_rows = untouched + merged_display_native
+    all_raw_rows = untouched + merged_display_native + merged_ctv
     data = rebuild_raw_c(all_raw_rows)
 
     print()
     print("Result")
-    print("  RAW_C rows      : %d  (%d untouched, %d Display, %d Native)"
-          % (len(all_raw_rows), len(untouched), len(merged_by_platform["Display"]), len(merged_by_platform["Native"])))
+    print("  RAW_C rows      : %d  (%d untouched, %d Display, %d Native, %d CTV-AmazonDSP)"
+          % (len(all_raw_rows), len(untouched), len(merged_by_platform["Display"]),
+             len(merged_by_platform["Native"]), len(merged_ctv)))
     print("  weeks           : %d   range: %s -> %s" % (len(data["ALL_WEEKS"]), data["ALL_WEEKS"][0], data["ALL_WEEKS"][-1]))
     print("  TOPLINE_RAW rows: %d   channels: %s" % (len(merged_topline), ", ".join(sorted({r[0] for r in merged_topline}))))
     print("  Display spend   : $%s" % money(sum(r[4] for r in merged_by_platform["Display"])))
     print("  Native spend    : $%s" % money(sum(r[4] for r in merged_by_platform["Native"])))
+    print("  CTV-AmazonDSP   : $%s" % money(sum(r[4] for r in merged_ctv)))
     print("  Topline spend   : $%s" % money(sum(r[4] for r in merged_topline)))
 
     gaps = check_gaps(data["ALL_WEEKS"])

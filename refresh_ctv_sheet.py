@@ -10,6 +10,15 @@ WHAT IT DOES
     other platform (Display, Meta, Native, PMax, Snapchat, TikTok, YouTube) is
     left completely untouched.
 
+    "CTV" ALSO GETS A SECOND VENDOR FROM A DIFFERENT SCRIPT (2026-12-04): since
+    refresh_looker_topline.py started adding amazon_dsp/ProgCTV rows (vendor
+    "Amazon DSP") to this same platform, this script's own merge/untouched split
+    is scoped by (platform AND vendor), not platform alone - rows with vendor ==
+    "Amazon DSP" are left strictly to that other script, even for weeks this
+    Sheet also covers, so a platform-only merge here can never silently delete
+    them. This script's own vendors (LG / Samsung / Roku / Amazon Fire TV) are
+    unaffected either way.
+
 WHY THIS ISN'T A BLIND "WIPE AND RELOAD"
     Same reasoning as the other two recurring scripts: the Sheet is a rolling
     window (observed: ~12-13 weeks back from today), not full history, so a
@@ -531,8 +540,11 @@ def main():
     print("  CTV       : %6d usable (week, market, vendor, title) rows after daily->weekly aggregation"
           % len(ctv_incoming))
 
-    existing_group = [r for r in existing_rows if r[1] == PLATFORM]
-    untouched = [r for r in existing_rows if r[1] != PLATFORM]
+    # Vendor-scoped, not just platform-scoped: "Amazon DSP" CTV rows belong to
+    # refresh_looker_topline.py, from a different Sheet - never touch them here,
+    # even for a week this Sheet also covers (see module docstring).
+    existing_group = [r for r in existing_rows if r[1] == PLATFORM and r[7] != "Amazon DSP"]
+    untouched = [r for r in existing_rows if r[1] != PLATFORM or r[7] == "Amazon DSP"]
 
     merged, report = merge_group(existing_group, ctv_incoming, "CTV")
 
