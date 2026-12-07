@@ -18,7 +18,8 @@ WHAT IT DOES
         split out from "Display" (ProgDisplay) into its own platform/channel at
         Sean's request (2026-12) - same vendor (Yahoo Display), same title column,
         different Channel Name.
-      - The "CTV" platform's Amazon DSP rows (amazon_dsp's "ProgCTV" Channel Name,
+      - The "Prog CTV" platform (amazon_dsp's "ProgCTV" Channel Name; stored as platform
+        "CTV" + vendor "Amazon DSP" until 2026-12-07, migrated automatically on first run;
         new 2026-12 - title-level via "Content Title (Creative)", same column
         amazon_dsp already uses for ProgDisplay). This is a SECOND, DIFFERENT
         vendor feeding the same "CTV" platform that refresh_ctv_sheet.py already
@@ -160,6 +161,11 @@ CTV_ALIASES = {
     "DaredevilBornAgain": ["Daredevil"],
 }
 
+
+# Platform name for amazon_dsp/ProgCTV (separate from the "CTV" platform that
+# refresh_ctv_sheet.py owns for Fire TV / Samsung / LG / Roku) - matches the Looker
+# Channel Name, per Sean's channel-map guidance (2026-12-07).
+CTV_AMAZON_PLATFORM = "Prog CTV"
 
 # amazon_dsp/ProgVideo's 25 distinct raw titles checked against the dashboard's TITLES
 # (2026-12-07): 24 already match exactly (incl. "Moana 2026", "The Kardashians" - same
@@ -365,7 +371,7 @@ def load_looker(path, known_markets, raw_variants):
                 # exec type "Video" matches the convention already used for every
                 # other CTV row (refresh_ctv_sheet.py's EXECTYPE) - CTV inventory
                 # is inherently video, not this file's usual Display "Unknown".
-                ctv_rows.append([week_label, "CTV", canonical, market, spend, conv, "Video", "Amazon DSP"])
+                ctv_rows.append([week_label, CTV_AMAZON_PLATFORM, canonical, market, spend, conv, "Video", "Amazon DSP"])
             else:
                 canonical = canonicalize(raw_title, build_reverse_alias_map(DISPLAY_ALIASES),
                                           "Looker export (Display)", raw_variants)
@@ -645,6 +651,16 @@ def main():
     html, dash_markets, existing_rows, existing_channels, existing_topline, raw_variants = load_dashboard(args.dashboard)
     known_markets = set(dash_markets)
 
+    # One-time, idempotent migration (2026-12-07): Amazon DSP / ProgCTV used to be stored as
+    # platform "CTV" + vendor "Amazon DSP"; it is now its own platform, "Prog CTV".
+    migrated = 0
+    for r in existing_rows:
+        if r[1] == "CTV" and r[7] == "Amazon DSP":
+            r[1] = CTV_AMAZON_PLATFORM
+            migrated += 1
+    if migrated:
+        print("  migrated %d existing CTV/Amazon DSP rows -> platform '%s'" % (migrated, CTV_AMAZON_PLATFORM))
+
     print("Loading the sheet...")
     topline_incoming, display_incoming, ctv_incoming, video_incoming = load_looker(args.xlsx, known_markets, raw_variants)
 
@@ -657,7 +673,7 @@ def main():
     # writes "CTV" platform rows (different vendors), and must never be clobbered.
     untouched = [r for r in existing_rows
                  if r[1] not in ("Display", "Native")
-                 and not (r[1] == "CTV" and r[7] == "Amazon DSP")
+                 and r[1] != CTV_AMAZON_PLATFORM
                  and not (r[1] == "Video" and r[7] == "Amazon DSP")]
     merged_by_platform, reports = {}, []
     for platform in ("Display", "Native"):
@@ -668,7 +684,7 @@ def main():
         merged_by_platform[platform] = merged_p
         reports.append(report)
 
-    existing_ctv = [r for r in existing_rows if r[1] == "CTV" and r[7] == "Amazon DSP"]
+    existing_ctv = [r for r in existing_rows if r[1] == CTV_AMAZON_PLATFORM]
     merged_ctv, ctv_report = merge_group(existing_ctv, ctv_incoming, "CTV - Amazon DSP (title-level)",
                                          week_idx=0, spend_idx=4)
     reports.append(ctv_report)
