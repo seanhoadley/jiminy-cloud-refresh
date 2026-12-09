@@ -207,9 +207,11 @@ def js_num(n):
 
 
 def js_raw_c(rows):
+    # 9th element (content-type index) is sparse-optional: only rows that carry one (Social) emit it.
     body = ",".join(
-        "[%d,%d,%d,%d,%s,%s,%d,%d]" % (w, p, t, g, js_num(s), js_num(c), e, v)
-        for w, p, t, g, s, c, e, v in rows
+        "[%d,%d,%d,%d,%s,%s,%d,%d%s]" % (r[0], r[1], r[2], r[3], js_num(r[4]), js_num(r[5]), r[6], r[7],
+                                         (",%d" % r[8]) if len(r) > 8 else "")
+        for r in rows
     )
     return "[" + body + "\n]"
 
@@ -227,6 +229,7 @@ def load_dashboard(path):
     titles = extract_array(html, "TITLES")
     exec_types = extract_array(html, "EXEC_TYPES", required=False)
     vendors = extract_array(html, "VENDORS", required=False)
+    content_types = extract_array(html, "CONTENT_TYPES", required=False)
     raw_c = extract_array(html, "RAW_C")
     raw_variants = extract_object(html, "TITLE_RAW_VARIANTS")
 
@@ -235,7 +238,10 @@ def load_dashboard(path):
         try:
             exectype = exec_types[r[6]] if len(r) > 6 else "Unknown"
             vendor = vendors[r[7]] if len(r) > 7 else "N/A"
-            rows.append([weeks[r[0]], platforms[r[1]], titles[r[2]], markets[r[3]], r[4], r[5], exectype, vendor])
+            row = [weeks[r[0]], platforms[r[1]], titles[r[2]], markets[r[3]], r[4], r[5], exectype, vendor]
+            if len(r) > 8:
+                row.append(content_types[r[8]])
+            rows.append(row)
         except IndexError:
             die("RAW_C contains an out-of-range index (%s)." % r)
     return html, set(weeks), set(markets), rows, raw_variants
@@ -388,6 +394,7 @@ def rebuild(all_rows):
     titles = sorted({r[2] for r in all_rows})
     exec_types = sorted({r[6] for r in all_rows})
     vendors = sorted({r[7] for r in all_rows})
+    content_types = sorted({r[8] for r in all_rows if len(r) > 8})
 
     wi = {w: i for i, w in enumerate(weeks)}
     pi = {p: i for i, p in enumerate(platforms)}
@@ -395,14 +402,18 @@ def rebuild(all_rows):
     gi = {g: i for i, g in enumerate(markets)}
     ei = {e: i for i, e in enumerate(exec_types)}
     vi = {v: i for i, v in enumerate(vendors)}
+    ci = {c: i for i, c in enumerate(content_types)}
 
-    raw_c = [
-        [wi[w], pi[p], ti[t], gi[g], s, c, ei[e], vi[v]]
-        for w, p, t, g, s, c, e, v in sorted(all_rows, key=lambda r: -r[5])
-    ]
+    raw_c = []
+    for row in sorted(all_rows, key=lambda r: -r[5]):
+        w, p, t, g, s, c, e, v = row[:8]
+        item = [wi[w], pi[p], ti[t], gi[g], s, c, ei[e], vi[v]]
+        if len(row) > 8:
+            item.append(ci[row[8]])
+        raw_c.append(item)
     return {
         "ALL_WEEKS": weeks, "PLATFORMS": platforms, "MARKETS": markets,
-        "TITLES": titles, "EXEC_TYPES": exec_types, "VENDORS": vendors, "RAW_C": raw_c,
+        "TITLES": titles, "EXEC_TYPES": exec_types, "VENDORS": vendors, "CONTENT_TYPES": content_types, "RAW_C": raw_c,
     }
 
 
@@ -414,6 +425,7 @@ def write_dashboard(html, data, raw_variants, path):
         "TITLES": js_str_array(data["TITLES"]),
         "EXEC_TYPES": js_str_array(data["EXEC_TYPES"]),
         "VENDORS": js_str_array(data["VENDORS"]),
+        "CONTENT_TYPES": js_str_array(data["CONTENT_TYPES"]),
         "RAW_C": js_raw_c(data["RAW_C"]),
     }
     for name, value in replacements.items():
@@ -495,7 +507,7 @@ def verify(path, expected_raw_c_len, expected_spend):
 
     for marker, label in [
         ("function computeOptimizations", "Optimisations engine"),
-        ("function renderCreatives", "Top Performers"),
+        ("function renderChannelTab", "Channel tabs"),
         ("const AIRTABLE", "Airtable config"),
         ("function scoreBadge", "Unified scoring"),
         ("function titleCell", "Title hover-detail"),
