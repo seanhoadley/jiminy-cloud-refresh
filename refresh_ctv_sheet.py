@@ -210,7 +210,7 @@ def js_raw_c(rows):
     # 9th element (content-type index) is sparse-optional: only rows that carry one (Social) emit it.
     body = ",".join(
         "[%d,%d,%d,%d,%s,%s,%d,%d%s]" % (r[0], r[1], r[2], r[3], js_num(r[4]), js_num(r[5]), r[6], r[7],
-                                         (",%d" % r[8]) if len(r) > 8 else "")
+                                         ((",%d" % r[8]) if len(r) > 8 else "") + ((",%d" % r[9]) if len(r) > 9 else ""))
         for r in rows
     )
     return "[" + body + "\n]"
@@ -230,6 +230,7 @@ def load_dashboard(path):
     exec_types = extract_array(html, "EXEC_TYPES", required=False)
     vendors = extract_array(html, "VENDORS", required=False)
     content_types = extract_array(html, "CONTENT_TYPES", required=False)
+    details = extract_array(html, "DETAILS", required=False)
     raw_c = extract_array(html, "RAW_C")
     raw_variants = extract_object(html, "TITLE_RAW_VARIANTS")
 
@@ -241,6 +242,8 @@ def load_dashboard(path):
             row = [weeks[r[0]], platforms[r[1]], titles[r[2]], markets[r[3]], r[4], r[5], exectype, vendor]
             if len(r) > 8:
                 row.append(content_types[r[8]])
+            if len(r) > 9:
+                row.append(details[r[9]])
             rows.append(row)
         except IndexError:
             die("RAW_C contains an out-of-range index (%s)." % r)
@@ -395,6 +398,7 @@ def rebuild(all_rows):
     exec_types = sorted({r[6] for r in all_rows})
     vendors = sorted({r[7] for r in all_rows})
     content_types = sorted({r[8] for r in all_rows if len(r) > 8})
+    details = sorted({r[9] for r in all_rows if len(r) > 9 and r[9]})
 
     wi = {w: i for i, w in enumerate(weeks)}
     pi = {p: i for i, p in enumerate(platforms)}
@@ -403,6 +407,7 @@ def rebuild(all_rows):
     ei = {e: i for i, e in enumerate(exec_types)}
     vi = {v: i for i, v in enumerate(vendors)}
     ci = {c: i for i, c in enumerate(content_types)}
+    di = {d: i for i, d in enumerate(details)}
 
     raw_c = []
     for row in sorted(all_rows, key=lambda r: -r[5]):
@@ -410,10 +415,12 @@ def rebuild(all_rows):
         item = [wi[w], pi[p], ti[t], gi[g], s, c, ei[e], vi[v]]
         if len(row) > 8:
             item.append(ci[row[8]])
+        if len(row) > 9 and row[9]:
+            item.append(di[row[9]])
         raw_c.append(item)
     return {
         "ALL_WEEKS": weeks, "PLATFORMS": platforms, "MARKETS": markets,
-        "TITLES": titles, "EXEC_TYPES": exec_types, "VENDORS": vendors, "CONTENT_TYPES": content_types, "RAW_C": raw_c,
+        "TITLES": titles, "EXEC_TYPES": exec_types, "VENDORS": vendors, "CONTENT_TYPES": content_types, "DETAILS": details, "RAW_C": raw_c,
     }
 
 
@@ -426,6 +433,7 @@ def write_dashboard(html, data, raw_variants, path):
         "EXEC_TYPES": js_str_array(data["EXEC_TYPES"]),
         "VENDORS": js_str_array(data["VENDORS"]),
         "CONTENT_TYPES": js_str_array(data["CONTENT_TYPES"]),
+        "DETAILS": js_str_array(data["DETAILS"]),
         "RAW_C": js_raw_c(data["RAW_C"]),
     }
     for name, value in replacements.items():

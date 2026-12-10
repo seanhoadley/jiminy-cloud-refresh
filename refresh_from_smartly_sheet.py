@@ -255,7 +255,7 @@ def js_raw_c(rows):
     # 9th element (content-type index) is sparse-optional: only rows that carry one (Social) emit it.
     body = ",".join(
         "[%d,%d,%d,%d,%s,%s,%d,%d%s]" % (r[0], r[1], r[2], r[3], js_num(r[4]), js_num(r[5]), r[6], r[7],
-                                         (",%d" % r[8]) if len(r) > 8 else "")
+                                         ((",%d" % r[8]) if len(r) > 8 else "") + ((",%d" % r[9]) if len(r) > 9 else ""))
         for r in rows
     )
     return "[" + body + "\n]"
@@ -275,6 +275,7 @@ def load_dashboard(path):
     exec_types = extract_array(html, "EXEC_TYPES", required=False)
     vendors = extract_array(html, "VENDORS", required=False)
     content_types = extract_array(html, "CONTENT_TYPES", required=False)
+    details = extract_array(html, "DETAILS", required=False)
     raw_c = extract_array(html, "RAW_C")
     raw_variants = extract_object(html, "TITLE_RAW_VARIANTS")
 
@@ -286,6 +287,8 @@ def load_dashboard(path):
             row = [weeks[r[0]], platforms[r[1]], titles[r[2]], markets[r[3]], r[4], r[5], exectype, vendor]
             if len(r) > 8:
                 row.append(content_types[r[8]])
+            if len(r) > 9:
+                row.append(details[r[9]])
             rows.append(row)
         except IndexError:
             die("RAW_C contains an out-of-range index (%s)." % r)
@@ -299,16 +302,31 @@ def sheet_rows(wb, sheet_name):
     return list(ws.iter_rows(min_row=2, values_only=True))
 
 
+def is_influencer_ct(ct):
+    t = re.sub(r"[^a-z]", "", re.sub(r"^dnu\s*-\s*", "", (ct or "").lower().strip()))
+    return t.startswith("influenc")
+
+
+def clean_detail(v, canon):
+    """Influencer name from the Detail freeform column: trimmed, whitespace-collapsed, case variants
+    unified (first spelling seen wins); blanks / NA -> ''."""
+    d = re.sub(r"\s+", " ", cell_str(v)).strip()
+    if d.lower() in ("", "na", "n/a", "none", "-"):
+        return ""
+    return canon.setdefault(d.lower(), d)
+
+
 def load_social(wb, raw_variants):
     """SOCIAL tab -> Meta/Snapchat/TikTok rows. Same logic as refresh_jiminy.py's load_csv."""
     rows, unknown_platforms, unknown_markets = [], set(), set()
     skipped, blank_platform = 0, 0
+    detail_canon = {}
     for r in sheet_rows(wb, "SOCIAL"):
         if len(r) < 8:
             skipped += 1
             continue
         # Current layout: Title, Geo, Week, Platform, Exec type, Detail freeform, Creative content type, Spend, Sign-ups, CPA
-        title, geo, wk, plat, exe, _detail, ctype, spend, conv = r[:9]
+        title, geo, wk, plat, exe, detail, ctype, spend, conv = r[:9]
         label = convert_week_label(wk)
         if label is None:
             skipped += 1
@@ -325,11 +343,18 @@ def load_social(wb, raw_variants):
             unknown_markets.add(market)
             continue
         exectype = (exe or "").strip() or "Unknown"
-        rows.append([
+        ct_clean = cell_str(ctype).strip() or "Unknown"
+        row = [
             label, PLATFORM_MAP[raw_plat], cell_str(title), market,
-            float(spend or 0), float(conv or 0), exectype, "N/A",
-            cell_str(ctype).strip() or "Unknown",
-        ])
+            float(spend or 0), float(conv or 0), exectype, "N/A", ct_clean,
+        ]
+        # The Detail column is only meaningful (influencer name) on influencer rows; elsewhere it holds
+        # season / audience tags, so it is not carried.
+        if is_influencer_ct(ct_clean):
+            d = clean_detail(detail, detail_canon)
+            if d:
+                row.append(d)
+        rows.append(row)
     if unknown_platforms:
         die("SOCIAL tab: unrecognised platform code(s) %s" % ", ".join(sorted(unknown_platforms)))
     if unknown_markets:
@@ -463,6 +488,7 @@ def rebuild(all_rows):
     exec_types = sorted({r[6] for r in all_rows})
     vendors = sorted({r[7] for r in all_rows})
     content_types = sorted({r[8] for r in all_rows if len(r) > 8})
+    details = sorted({r[9] for r in all_rows if len(r) > 9 and r[9]})
 
     wi = {w: i for i, w in enumerate(weeks)}
     pi = {p: i for i, p in enumerate(platforms)}
@@ -471,6 +497,7 @@ def rebuild(all_rows):
     ei = {e: i for i, e in enumerate(exec_types)}
     vi = {v: i for i, v in enumerate(vendors)}
     ci = {c: i for i, c in enumerate(content_types)}
+    di = {d: i for i, d in enumerate(details)}
 
     raw_c = []
     for row in sorted(all_rows, key=lambda r: -r[5]):
@@ -478,10 +505,12 @@ def rebuild(all_rows):
         item = [wi[w], pi[p], ti[t], gi[g], s, c, ei[e], vi[v]]
         if len(row) > 8:
             item.append(ci[row[8]])
+        if len(row) > 9 and row[9]:
+            item.append(di[row[9]])
         raw_c.append(item)
     return {
         "ALL_WEEKS": weeks, "PLATFORMS": platforms, "MARKETS": markets,
-        "TITLES": titles, "EXEC_TYPES": exec_types, "VENDORS": vendors, "CONTENT_TYPES": content_types, "RAW_C": raw_c,
+        "TITLES": titles, "EXEC_TYPES": exec_types, "VENDORS": vendors, "CONTENT_TYPES": content_types, "DETAILS": details, "RAW_C": raw_c,
     }
 
 
@@ -494,6 +523,7 @@ def write_dashboard(html, data, raw_variants, path):
         "EXEC_TYPES": js_str_array(data["EXEC_TYPES"]),
         "VENDORS": js_str_array(data["VENDORS"]),
         "CONTENT_TYPES": js_str_array(data["CONTENT_TYPES"]),
+        "DETAILS": js_str_array(data["DETAILS"]),
         "RAW_C": js_raw_c(data["RAW_C"]),
     }
     for name, value in replacements.items():
@@ -649,7 +679,11 @@ def main():
     title_types = defaultdict(set)
     for r in social_incoming:
         title_types[r[2]].add(r[8])
-    bf_done = bf_skipped = 0
+    title_names = defaultdict(set)
+    for r in social_incoming:
+        if len(r) > 9:
+            title_names[r[2]].add(r[9])
+    bf_done = bf_skipped = bf_names = 0
     for r in existing_rows:
         if r[1] in social_plats and len(r) == 8:
             ts = title_types.get(r[2], set())
@@ -658,6 +692,14 @@ def main():
                 bf_done += 1
             else:
                 bf_skipped += 1
+        # Influencer name backfill: only when the sheet shows exactly ONE influencer name for the title.
+        if r[1] in social_plats and len(r) == 9 and is_influencer_ct(r[8]):
+            ns = title_names.get(r[2], set())
+            if len(ns) == 1:
+                r.append(next(iter(ns)))
+                bf_names += 1
+    if bf_names:
+        print("  SOCIAL    : influencer name backfilled on %d older row(s) (title has exactly one name in the sheet)" % bf_names)
     if bf_done or bf_skipped:
         print("  SOCIAL    : content type backfilled on %d older row(s); %d left untyped (title ambiguous or not in the sheet)"
               % (bf_done, bf_skipped))
